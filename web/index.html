@@ -69,15 +69,33 @@ function fit() {
 window.addEventListener("resize", fit);
 
 const status = document.getElementById("status");
+let es = null, esRetry = 0, esTimer = 0;
 function connect() {
-  const es = new EventSource("/stream");
+  clearTimeout(esTimer);
+  if (es) es.close();
+  es = new EventSource("/stream");
   es.addEventListener("size", e => { const d = JSON.parse(e.data); term.resize(d.cols, d.rows); setTimeout(fit, 50); });
   es.addEventListener("frame", e => term.write(JSON.parse(e.data)));
   es.addEventListener("palette", e => { term.options.theme = xtermTheme(JSON.parse(e.data)); });
-  es.onopen = () => { status.textContent = "● ao vivo"; status.className = "on"; };
-  es.onerror = () => { status.textContent = "● reconectando…"; status.className = "off"; };
+  es.onopen = () => { esRetry = 0; status.textContent = "● ao vivo"; status.className = "on"; };
+  es.onerror = () => {
+    status.textContent = "● reconectando…"; status.className = "off";
+    // O EventSource retenta sozinho enquanto readyState == CONNECTING. Quando
+    // fecha de vez (CLOSED: HTTP nao-200, servidor fora durante a retentativa,
+    // aba que dormiu), so volta criando outra conexao — com backoff pra nao
+    // martelar o servidor enquanto ele nao sobe.
+    if (es.readyState === EventSource.CLOSED) {
+      const wait = Math.min(1000 * 2 ** esRetry, 15000);
+      esRetry++;
+      esTimer = setTimeout(connect, wait);
+    }
+  };
 }
 connect();
+// Voltou pra aba depois de um tempo? Se o stream morreu nesse meio-tempo, reconecta na hora.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && es && es.readyState === EventSource.CLOSED) { esRetry = 0; connect(); }
+});
 // --- remote control: keyboard, clicks on the hotkey bar and on-screen buttons
 const CONTROL = __CONTROL__;
 const TERMINAL = __TERMINAL__;
@@ -177,21 +195,46 @@ function openShell() {
   t.open(document.getElementById("shell"));
   const size = shellSize(t);
   t.resize(size.cols, size.rows);
-  const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
-  const es = new EventSource(`/term/stream?id=${id}&cols=${size.cols}&rows=${size.rows}`);
-  shell = { t, es, id, onresize: null };
+  shell = { t, es: null, id: "", retry: 0, timer: 0, onresize: null };
   const dec = new TextDecoder();
-  es.addEventListener("o", e => t.write(dec.decode(decode(JSON.parse(e.data)), { stream: true })));
-  es.addEventListener("exit", () => { say("terminal encerrado"); closeShell(); });
-  es.onerror = () => { if (shell && shell.es === es) { say("terminal desconectado"); closeShell(); } };
+  const connectShell = () => {
+    clearTimeout(shell.timer);
+    if (shell.es) shell.es.close();
+    // Id novo a cada conexao: o servidor mata a shell no disconnect e rejeita
+    // reattach do mesmo id (429), entao reconectar = shell nova (o historico
+    // dela nao volta, mas o xterm continua montado por cima).
+    shell.id = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const s = shellSize(t);
+    const es = new EventSource(`/term/stream?id=${shell.id}&cols=${s.cols}&rows=${s.rows}`);
+    shell.es = es;
+    es.addEventListener("o", e => t.write(dec.decode(decode(JSON.parse(e.data)), { stream: true })));
+    es.addEventListener("exit", () => { say("terminal encerrado"); closeShell(); });
+    es.onopen = () => { shell.retry = 0; };
+    es.onerror = () => {
+      if (!shell || shell.es !== es) return;
+      // Nao fecha na hora: erro aqui costuma ser so a rede piscando (ou o
+      // servidor reiniciando). Fecha esta conexao pra parar o retry nativo
+      // com o id velho e agenda outra shell com backoff.
+      es.close();
+      say("terminal reconectando…");
+      const wait = Math.min(1000 * 2 ** shell.retry, 15000);
+      shell.retry++;
+      shell.timer = setTimeout(connectShell, wait);
+    };
+  };
+  connectShell();
   let pending = "", timer = 0;
   t.onData(d => {
     pending += d;
-    if (!timer) timer = setTimeout(() => { post("/term/input", { id, data: pending }); pending = ""; timer = 0; }, 8);
+    if (!timer) timer = setTimeout(() => {
+      if (shell) post("/term/input", { id: shell.id, data: pending });
+      pending = ""; timer = 0;
+    }, 8);
   });
   shell.onresize = () => {
+    if (!shell) return;
     const s = shellSize(t);
-    if (s.cols !== t.cols || s.rows !== t.rows) { t.resize(s.cols, s.rows); post("/term/resize", { id, ...s }); }
+    if (s.cols !== t.cols || s.rows !== t.rows) { t.resize(s.cols, s.rows); post("/term/resize", { id: shell.id, ...s }); }
   };
   window.addEventListener("resize", shell.onresize);
   document.getElementById("mode").textContent = "__TITLE__ · terminal · exit ou o botão volta ao painel";
@@ -200,7 +243,8 @@ function openShell() {
 function closeShell() {
   if (!shell) return;
   const s = shell; shell = null;
-  s.es.close();
+  clearTimeout(s.timer);
+  if (s.es) s.es.close();
   window.removeEventListener("resize", s.onresize);
   s.t.dispose();
   document.getElementById("shellbox").hidden = true; wrap.hidden = false;
