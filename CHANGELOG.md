@@ -24,6 +24,11 @@
 - O letreiro do cabeçalho mostra os limites do Claude e o progresso do iCloud mesmo sem backup
   rodando (antes só apareciam junto do backup).
 
+- Web: auto-reconnect das duas streams (painel e terminal) no front, com backoff —
+  antes o `EventSource` fechado (CLOSED) nunca voltava sozinho e qualquer erro
+  derrubava o terminal na hora; agora ele renasce sozinho, com shell nova no
+  caso do terminal (o servidor encerra a shell no disconnect).
+
 ## 3.0 — 2026-11-15
 
 Primeira versão pública.
