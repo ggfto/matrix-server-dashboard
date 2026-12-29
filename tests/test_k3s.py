@@ -44,6 +44,10 @@ PODS = {"items": [
     pod("bot", "worker-11-a", ("ReplicaSet", "worker-11"), "11", waiting="CrashLoopBackOff"),
     pod("kube-system", "agent-xyz", ("DaemonSet", "agent")),
     pod("jobs", "backup-29-q", ("Job", "backup-29"), phase="Succeeded", ready=False),
+    # terminal pod of an existing workload (evicted long ago): history, must not
+    # mark web/site unhealthy when a current pod is ready (29/12/2026 incident:
+    # litellm/authentik-worker showed unhealthy from weeks-old Error pods)
+    pod("web", "site-7d9f8-old1", ("ReplicaSet", "site-7d9f8"), "7d9f8", waiting="Error", phase="Failed"),
     pod("misc", "debug", None),
 ]}
 CONTROLLERS = {"items": [
