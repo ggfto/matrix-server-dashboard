@@ -205,8 +205,10 @@ class K3sRuntime(ContainerRuntime):
                 replicas = (item.get("spec") or {}).get("replicas")
                 w.desired = 1 if replicas is None else int(replicas)
         for pod in pods.get("items", []):
-            if (pod.get("status") or {}).get("phase") in ("Succeeded",):
-                continue  # finished job pods
+            if (pod.get("status") or {}).get("phase") in ("Succeeded", "Failed"):
+                continue  # terminal pods are history (finished jobs; evicted/replaced
+                # pods of a workload), not its current state: a broken live pod
+                # still shows up here with a waiting reason (CrashLoopBackOff etc.)
             meta = pod.get("metadata") or {}
             ns = meta.get("namespace", "")
             kind, name = workload_of(pod)
